@@ -10,6 +10,7 @@ Uso:
 Salida (JSON a stdout):
     {"status": "success", "username": "...", "message": "..."}
     {"status": "error", "message": "..."}
+    {"status": "spoof", "message": "..."}  (foto o pantalla detectada)
 """
 
 import argparse
@@ -24,6 +25,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from capture_face import capture_face_from_webcam
+import anti_spoof
 
 # Rutas a los modelos
 MODELS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models")
@@ -139,7 +141,7 @@ def register_user(username, full_name, db_path, faces_dir):
         return result
 
     # Capturar rostro
-    success, frame, faces = capture_face_from_webcam(
+    success, frame, faces, live_score = capture_face_from_webcam(
         window_title=f"Registro - {full_name}"
     )
 
@@ -154,6 +156,16 @@ def register_user(username, full_name, db_path, faces_dir):
 
     if len(faces) > 1:
         result["message"] = "Se detectaron multiples rostros. Solo debe haber un rostro."
+        return result
+
+    # Verificacion de vida (anti-spoofing): rechazar fotos y pantallas
+    # live_score ya es el promedio movil calculado durante la captura
+    if live_score is not None and live_score < anti_spoof.LIVENESS_THRESHOLD:
+        result["status"] = "spoof"
+        result["message"] = (
+            "Se detecto una foto o pantalla en lugar de un rostro real "
+            f"(confianza de vida: {live_score:.0%}). Registro bloqueado por seguridad."
+        )
         return result
 
     # Generar embedding con la primera (unica) cara

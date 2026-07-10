@@ -23,6 +23,9 @@ $script:DatabasePath = Join-Path $ProjectRoot "database\users.json"
 $script:FacesDir = Join-Path $ProjectRoot "faces"
 $script:VenvPython = Join-Path $ProjectRoot "venv\Scripts\python.exe"
 $script:Tolerance = 0.363
+# Confianza minima (0.0-1.0) para conceder acceso: coincidencias por
+# debajo de este valor se rechazan aunque superen el umbral de similitud
+$script:MinConfidence = 0.30
 
 # ======================================================================
 # FUNCIONES DE UTILIDAD - INTERFAZ
@@ -31,22 +34,74 @@ $script:Tolerance = 0.363
 function Show-Banner {
     Clear-Host
     Write-Host ""
-    Write-Host "  ######  #######  #####  #####  #   #  #####  #####  #####  #   #" -ForegroundColor Cyan
-    Write-Host "  #    #  #       #       #   #  ##  #  #   #  #        #    ## ##" -ForegroundColor Cyan
-    Write-Host "  ######  #####   #       #   #  # # #  #   #  #        #    # # #" -ForegroundColor DarkCyan
-    Write-Host "  #  #    #       #       #   #  #  ##  #   #  #        #    #   #" -ForegroundColor DarkCyan
-    Write-Host "  #   #   #######  #####  #####  #   #  #####  #####  #####  #   #" -ForegroundColor Blue
+    Write-Host "  ######  #######  #####  #####  #   #  #####  #####  #####  #   #  #####  #######  #   #  #######  #####" -ForegroundColor Cyan
+    Write-Host "  #    #  #        #      #   #  ##  #  #   #  #        #    ## ##    #    #        ##  #     #     #   #" -ForegroundColor Cyan
+    Write-Host "  ######  #####    #      #   #  # # #  #   #  #        #    # # #    #    #####    # # #     #     #   #" -ForegroundColor DarkCyan
+    Write-Host "  #  #    #        #      #   #  #  ##  #   #  #        #    #   #    #    #        #  ##     #     #   #" -ForegroundColor DarkCyan
+    Write-Host "  #   #   #######  #####  #####  #   #  #####  #####  #####  #   #  #####  #######  #   #     #     #####" -ForegroundColor Blue
     Write-Host ""
-    Write-Host "              #######  #####  #####  #####  #####  #     " -ForegroundColor Magenta
-    Write-Host "              #       #   #  #        #    #   #  #     " -ForegroundColor Magenta
-    Write-Host "              #####   #####  #        #    #####  #     " -ForegroundColor DarkMagenta
-    Write-Host "              #       #   #  #        #    #   #  #     " -ForegroundColor DarkMagenta
-    Write-Host "              #       #   #  #####  #####  #   #  #####" -ForegroundColor DarkMagenta
+    Write-Host "		                 ####### #####  #####  #####  #####  #     " -ForegroundColor Magenta
+    Write-Host "		                 #       #   #  #        #    #   #  #     " -ForegroundColor Magenta
+    Write-Host "		                 #####   #####  #        #    #####  #     " -ForegroundColor DarkMagenta
+    Write-Host "		                 #       #   #  #        #    #   #  #     " -ForegroundColor DarkMagenta
+    Write-Host "		                 #       #   #  #####  #####  #   #  ##### " -ForegroundColor DarkMagenta
     Write-Host ""
     Write-Host "  -----------------------------------------------------------------" -ForegroundColor DarkGray
     Write-Host "   Sistema de Autenticacion Biometrica por Reconocimiento Facial v1.0" -ForegroundColor Gray
     Write-Host "  -----------------------------------------------------------------" -ForegroundColor DarkGray
     Write-Host ""
+}
+
+# ----------------------------------------------------------------------
+# Recuadros con relleno calculado automaticamente (ancho unico para todo
+# el programa). Evita desalineaciones por espacios contados a mano.
+# ----------------------------------------------------------------------
+$script:BoxWidth = 62
+
+function Write-BoxBorder {
+    param([string]$Color = "Cyan", [string]$Char = "-")
+    Write-Host ("  +" + ($Char * $script:BoxWidth) + "+") -ForegroundColor $Color
+}
+
+function Write-BoxLine {
+    param(
+        [string]$Text = "",
+        [string]$Color = "Gray",
+        [string]$BorderColor = "Cyan",
+        [switch]$Center
+    )
+    $w = $script:BoxWidth
+    $t = $Text
+    if ($t.Length -gt ($w - 4)) { $t = $t.Substring(0, $w - 4) }
+    if ($Center) {
+        $left = [math]::Floor(($w - $t.Length) / 2)
+        $content = (" " * $left) + $t + (" " * ($w - $t.Length - $left))
+    }
+    else {
+        $content = ("  " + $t).PadRight($w)
+    }
+    Write-Host "  |" -ForegroundColor $BorderColor -NoNewline
+    Write-Host $content -ForegroundColor $Color -NoNewline
+    Write-Host "|" -ForegroundColor $BorderColor
+}
+
+function Write-BoxPair {
+    param(
+        [string]$Label,
+        [string]$Rest = "",
+        [string]$LabelColor = "White",
+        [string]$RestColor = "Gray",
+        [string]$BorderColor = "Cyan"
+    )
+    $w = $script:BoxWidth
+    $maxRest = $w - 2 - $Label.Length
+    if ($Rest.Length -gt $maxRest) { $Rest = $Rest.Substring(0, [math]::Max($maxRest, 0)) }
+    $pad = $w - 2 - $Label.Length - $Rest.Length
+    if ($pad -lt 0) { $pad = 0 }
+    Write-Host "  |  " -ForegroundColor $BorderColor -NoNewline
+    Write-Host $Label -ForegroundColor $LabelColor -NoNewline
+    if ($Rest) { Write-Host $Rest -ForegroundColor $RestColor -NoNewline }
+    Write-Host ((" " * $pad) + "|") -ForegroundColor $BorderColor
 }
 
 function Write-ColorMessage {
@@ -74,9 +129,9 @@ function Write-ColorMessage {
         }
         "header" {
             Write-Host ""
-            Write-Host "  +------------------------------------------------------+" -ForegroundColor Cyan
-            Write-Host "  |  $($Message.PadRight(52))|" -ForegroundColor Cyan
-            Write-Host "  +------------------------------------------------------+" -ForegroundColor Cyan
+            Write-BoxBorder "Cyan" "-"
+            Write-BoxLine $Message "Cyan"
+            Write-BoxBorder "Cyan" "-"
             Write-Host ""
         }
         "prompt" {
@@ -91,7 +146,7 @@ function Write-ColorMessage {
 }
 
 function Write-Separator {
-    Write-Host "  ------------------------------------------------------" -ForegroundColor DarkGray
+    Write-Host ("  " + ("-" * ($script:BoxWidth + 2))) -ForegroundColor DarkGray
 }
 
 function Show-LoadingAnimation {
@@ -289,35 +344,29 @@ function Show-ConsentForm {
     param([string]$FullName)
 
     Write-Host ""
-    Write-Host "  +==============================================================+" -ForegroundColor Yellow
-    Write-Host "  |              AVISO DE CONSENTIMIENTO INFORMADO                |" -ForegroundColor Yellow
-    Write-Host "  +==============================================================+" -ForegroundColor Yellow
-    Write-Host "  |                                                              |" -ForegroundColor Yellow
-    Write-Host "  |  Estimado/a: $($FullName.PadRight(48))|" -ForegroundColor Yellow
-    Write-Host "  |                                                              |" -ForegroundColor Yellow
-    Write-Host "  |  Este sistema recopilara los siguientes datos:               |" -ForegroundColor Yellow
-    Write-Host "  |                                                              |" -ForegroundColor Yellow
-    Write-Host "  |  " -ForegroundColor Yellow -NoNewline
-    Write-Host "[1] Imagen facial" -ForegroundColor White -NoNewline
-    Write-Host " - Fotografia de su rostro               |" -ForegroundColor Gray
-    Write-Host "  |  " -ForegroundColor Yellow -NoNewline
-    Write-Host "[2] Encoding facial" -ForegroundColor White -NoNewline
-    Write-Host " - Vector numerico de 128 dimensiones |" -ForegroundColor Gray
-    Write-Host "  |  " -ForegroundColor Yellow -NoNewline
-    Write-Host "[3] Datos de perfil" -ForegroundColor White -NoNewline
-    Write-Host " - Nombre y nombre de usuario         |" -ForegroundColor Gray
-    Write-Host "  |                                                              |" -ForegroundColor Yellow
-    Write-Host "  |  Almacenamiento:                                             |" -ForegroundColor Yellow
-    Write-Host "  |  * Los datos se almacenan LOCALMENTE en este equipo          |" -ForegroundColor Gray
-    Write-Host "  |  * No se transmiten a servidores externos                    |" -ForegroundColor Gray
-    Write-Host "  |  * Los datos se guardan en formato JSON sin encriptacion     |" -ForegroundColor Gray
-    Write-Host "  |                                                              |" -ForegroundColor Yellow
-    Write-Host "  |  Derechos del usuario:                                       |" -ForegroundColor Yellow
-    Write-Host "  |  * Puede solicitar la eliminacion de sus datos en cualquier  |" -ForegroundColor Gray
-    Write-Host "  |    momento desde el menu 'Gestionar Usuarios'                |" -ForegroundColor Gray
-    Write-Host "  |  * Puede rechazar este consentimiento sin consecuencias      |" -ForegroundColor Gray
-    Write-Host "  |                                                              |" -ForegroundColor Yellow
-    Write-Host "  +==============================================================+" -ForegroundColor Yellow
+    Write-BoxBorder "Yellow" "="
+    Write-BoxLine "AVISO DE CONSENTIMIENTO INFORMADO" "Yellow" "Yellow" -Center
+    Write-BoxBorder "Yellow" "="
+    Write-BoxLine -BorderColor Yellow
+    Write-BoxLine "Estimado/a: $FullName" "White" "Yellow"
+    Write-BoxLine -BorderColor Yellow
+    Write-BoxLine "Este sistema recopilara los siguientes datos:" "Yellow" "Yellow"
+    Write-BoxLine -BorderColor Yellow
+    Write-BoxPair "[1] Imagen facial" " - Fotografia de su rostro" -BorderColor Yellow
+    Write-BoxPair "[2] Encoding facial" " - Vector numerico de 128 dimensiones" -BorderColor Yellow
+    Write-BoxPair "[3] Datos de perfil" " - Nombre y nombre de usuario" -BorderColor Yellow
+    Write-BoxLine -BorderColor Yellow
+    Write-BoxLine "Almacenamiento:" "Yellow" "Yellow"
+    Write-BoxLine "* Los datos se almacenan LOCALMENTE en este equipo" "Gray" "Yellow"
+    Write-BoxLine "* No se transmiten a servidores externos" "Gray" "Yellow"
+    Write-BoxLine "* Los datos se guardan en formato JSON sin encriptacion" "Gray" "Yellow"
+    Write-BoxLine -BorderColor Yellow
+    Write-BoxLine "Derechos del usuario:" "Yellow" "Yellow"
+    Write-BoxLine "* Puede solicitar la eliminacion de sus datos en cualquier" "Gray" "Yellow"
+    Write-BoxLine "  momento desde el menu 'Gestionar Usuarios'" "Gray" "Yellow"
+    Write-BoxLine "* Puede rechazar este consentimiento sin consecuencias" "Gray" "Yellow"
+    Write-BoxLine -BorderColor Yellow
+    Write-BoxBorder "Yellow" "="
     Write-Host ""
 
     Write-Host "  Para continuar, escriba " -ForegroundColor Gray -NoNewline
@@ -329,6 +378,34 @@ function Show-ConsentForm {
     $response = Read-Host
 
     return ($response.Trim().ToUpper() -eq "ACEPTO")
+}
+
+function Show-CaptureRecommendations {
+    <#
+    .SYNOPSIS
+        Muestra recomendaciones para una buena captura facial y espera
+        a que el usuario confirme que esta listo.
+    #>
+    Write-Host ""
+    Write-BoxBorder "Cyan" "-"
+    Write-BoxLine "RECOMENDACIONES PARA UNA BUENA CAPTURA" "Cyan" -Center
+    Write-BoxBorder "Cyan" "-"
+    Write-BoxLine
+    Write-BoxLine "[1] Ubiquese en un lugar con buena iluminacion:" "White"
+    Write-BoxLine "    la luz debe llegarle de frente, no por detras"
+    Write-BoxLine "[2] Evite ventanas o lamparas a su espalda (contraluz)" "White"
+    Write-BoxLine "[3] Retire gafas oscuras, gorra o mascarilla" "White"
+    Write-BoxLine "[4] Mire de frente y mantenga el rostro quieto" "White"
+    Write-BoxLine "[5] Debe haber una sola persona frente a la camara" "White"
+    Write-BoxLine
+    Write-BoxLine "El sistema verificara que usted es una persona real:" "Yellow"
+    Write-BoxLine "espere a que el recuadro este VERDE antes de capturar." "Yellow"
+    Write-BoxLine
+    Write-BoxBorder "Cyan" "-"
+    Write-Host ""
+
+    Write-ColorMessage "Presione ENTER cuando este listo para abrir la camara..." "prompt"
+    $null = Read-Host
 }
 
 function Invoke-UserRegistration {
@@ -364,14 +441,17 @@ function Invoke-UserRegistration {
     }
 
     Write-Host ""
-    Write-ColorMessage "Consentimiento aceptado. Preparando camara..." "success"
+    Write-ColorMessage "Consentimiento aceptado." "success"
+
+    # Recomendaciones de iluminacion y posicion antes de abrir la camara
+    Show-CaptureRecommendations
+
     Write-Host ""
     Write-ColorMessage "Se abrira una ventana con la camara." "info"
-    Write-ColorMessage "Posicione su rostro frente a la camara y presione ESPACIO." "info"
-    Write-ColorMessage "Presione ESC para cancelar." "info"
+    Write-ColorMessage "Presione ESPACIO cuando el recuadro este verde, o ESC para cancelar." "info"
     Write-Host ""
 
-    Start-Sleep -Seconds 2
+    Start-Sleep -Seconds 1
 
     # Ejecutar script de registro
     Show-LoadingAnimation "Iniciando camara" 1000
@@ -388,21 +468,36 @@ function Invoke-UserRegistration {
     switch ($result.status) {
         "success" {
             Write-Host ""
-            Write-Host "  +======================================================+" -ForegroundColor Green
-            Write-Host "  |        [OK] REGISTRO COMPLETADO EXITOSAMENTE          |" -ForegroundColor Green
-            Write-Host "  +------------------------------------------------------+" -ForegroundColor Green
-            Write-Host "  |                                                        |" -ForegroundColor Green
-            Write-Host "  |  Nombre:   $($result.full_name.PadRight(44))|" -ForegroundColor White
-            Write-Host "  |  Usuario:  $($result.username.PadRight(44))|" -ForegroundColor White
-            Write-Host "  |  ID:       $($result.user_id.Substring(0,8).PadRight(44))|" -ForegroundColor Gray
-            Write-Host "  |                                                        |" -ForegroundColor Green
-            Write-Host "  |  Ya puede usar el inicio de sesion facial.             |" -ForegroundColor Gray
-            Write-Host "  |                                                        |" -ForegroundColor Green
-            Write-Host "  +======================================================+" -ForegroundColor Green
+            Write-BoxBorder "Green" "="
+            Write-BoxLine "[OK] REGISTRO COMPLETADO EXITOSAMENTE" "Green" "Green" -Center
+            Write-BoxBorder "Green" "-"
+            Write-BoxLine -BorderColor Green
+            Write-BoxPair "Nombre:   " $result.full_name "White" "White" "Green"
+            Write-BoxPair "Usuario:  " $result.username "White" "White" "Green"
+            Write-BoxPair "ID:       " $result.user_id.Substring(0, 8) "Gray" "Gray" "Green"
+            Write-BoxLine -BorderColor Green
+            Write-BoxLine "Ya puede usar el inicio de sesion facial." "Gray" "Green"
+            Write-BoxLine -BorderColor Green
+            Write-BoxBorder "Green" "="
             Write-Host ""
         }
         "cancelled" {
             Write-ColorMessage "Registro cancelado por el usuario." "warning"
+        }
+        "spoof" {
+            Write-Host ""
+            Write-BoxBorder "Red" "="
+            Write-BoxLine "[!] REGISTRO BLOQUEADO POR SEGURIDAD" "Red" "Red" -Center
+            Write-BoxBorder "Red" "-"
+            Write-BoxLine -BorderColor Red
+            Write-BoxLine "Se detecto una FOTO o PANTALLA en lugar de un" "White" "Red"
+            Write-BoxLine "rostro real frente a la camara." "White" "Red"
+            Write-BoxLine -BorderColor Red
+            Write-BoxLine "El registro requiere la presencia fisica de la" "Gray" "Red"
+            Write-BoxLine "persona. Intente nuevamente con su rostro real." "Gray" "Red"
+            Write-BoxLine -BorderColor Red
+            Write-BoxBorder "Red" "="
+            Write-Host ""
         }
         default {
             Write-ColorMessage "Error en el registro: $($result.message)" "error"
@@ -440,7 +535,8 @@ function Invoke-FacialLogin {
 
     $result = Invoke-PythonScript -ScriptName "recognize_face.py" -Arguments @(
         "--db", $script:DatabasePath,
-        "--tolerance", $script:Tolerance.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+        "--tolerance", $script:Tolerance.ToString([System.Globalization.CultureInfo]::InvariantCulture),
+        "--min-confidence", $script:MinConfidence.ToString([System.Globalization.CultureInfo]::InvariantCulture)
     )
 
     Write-Host ""
@@ -464,39 +560,82 @@ function Invoke-FacialLogin {
                         else { "Red" }
 
             Write-Host ""
-            Write-Host "  +======================================================+" -ForegroundColor Green
-            Write-Host "  |          ACCESO CONCEDIDO - BIENVENIDO                 |" -ForegroundColor Green
-            Write-Host "  +------------------------------------------------------+" -ForegroundColor Green
-            Write-Host "  |                                                        |" -ForegroundColor Green
-            Write-Host "  |  Nombre:    $($result.full_name.PadRight(43))|" -ForegroundColor White
-            Write-Host "  |  Usuario:   $($result.username.PadRight(43))|" -ForegroundColor White
-            Write-Host "  |  Registro:  $($regDate.PadRight(43))|" -ForegroundColor Gray
-            Write-Host "  |                                                        |" -ForegroundColor Green
-            Write-Host "  |  Confianza: " -ForegroundColor Green -NoNewline
+            Write-BoxBorder "Green" "="
+            Write-BoxLine "ACCESO CONCEDIDO - BIENVENIDO" "Green" "Green" -Center
+            Write-BoxBorder "Green" "-"
+            Write-BoxLine -BorderColor Green
+            Write-BoxPair "Nombre:    " $result.full_name "White" "White" "Green"
+            Write-BoxPair "Usuario:   " $result.username "White" "White" "Green"
+            Write-BoxPair "Registro:  " $regDate "Gray" "Gray" "Green"
+            Write-BoxLine -BorderColor Green
+
+            # Barra de confianza (tres colores en la misma linea)
+            $confLabel = "Confianza: "
+            $confText = " $confidencePct %"
+            $pad = $script:BoxWidth - 2 - $confLabel.Length - ($bar.Length + 2) - $confText.Length
+            if ($pad -lt 0) { $pad = 0 }
+            Write-Host "  |  " -ForegroundColor Green -NoNewline
+            Write-Host $confLabel -ForegroundColor Green -NoNewline
             Write-Host "[$bar]" -ForegroundColor $barColor -NoNewline
-            Write-Host " $($confidencePct.ToString().PadRight(5))%  |" -ForegroundColor White
-            Write-Host "  |                                                        |" -ForegroundColor Green
-            Write-Host "  +======================================================+" -ForegroundColor Green
+            Write-Host $confText -ForegroundColor White -NoNewline
+            Write-Host ((" " * $pad) + "|") -ForegroundColor Green
+
+            Write-BoxLine -BorderColor Green
+            Write-BoxBorder "Green" "="
             Write-Host ""
 
             Write-ColorMessage "Sesion iniciada exitosamente." "success"
         }
         "no_match" {
             Write-Host ""
-            Write-Host "  +======================================================+" -ForegroundColor Red
-            Write-Host "  |             ACCESO DENEGADO                            |" -ForegroundColor Red
-            Write-Host "  +------------------------------------------------------+" -ForegroundColor Red
-            Write-Host "  |                                                        |" -ForegroundColor Red
-            Write-Host "  |  No se encontro coincidencia en la base de datos.      |" -ForegroundColor White
-            Write-Host "  |  Usuarios comparados: $($result.users_compared.ToString().PadRight(33))|" -ForegroundColor Gray
-            Write-Host "  |                                                        |" -ForegroundColor Red
-            Write-Host "  |  Si es un usuario nuevo, registrese primero.           |" -ForegroundColor Gray
-            Write-Host "  |                                                        |" -ForegroundColor Red
-            Write-Host "  +======================================================+" -ForegroundColor Red
+            Write-BoxBorder "Red" "="
+            Write-BoxLine "ACCESO DENEGADO" "Red" "Red" -Center
+            Write-BoxBorder "Red" "-"
+            Write-BoxLine -BorderColor Red
+            Write-BoxLine "No se encontro coincidencia en la base de datos." "White" "Red"
+            Write-BoxLine "Usuarios comparados: $($result.users_compared)" "Gray" "Red"
+            Write-BoxLine -BorderColor Red
+            Write-BoxLine "Si es un usuario nuevo, registrese primero." "Gray" "Red"
+            Write-BoxLine -BorderColor Red
+            Write-BoxBorder "Red" "="
+            Write-Host ""
+        }
+        "low_confidence" {
+            $confPct = [math]::Round($result.confidence * 100, 1)
+            $reqPct = [math]::Round($result.required * 100, 1)
+            Write-Host ""
+            Write-BoxBorder "Red" "="
+            Write-BoxLine "ACCESO DENEGADO - CONFIANZA INSUFICIENTE" "Red" "Red" -Center
+            Write-BoxBorder "Red" "-"
+            Write-BoxLine -BorderColor Red
+            Write-BoxLine "Se encontro una coincidencia, pero la confianza" "White" "Red"
+            Write-BoxLine "no alcanza el minimo requerido para el acceso." "White" "Red"
+            Write-BoxLine -BorderColor Red
+            Write-BoxLine "Confianza obtenida: $confPct %" "Yellow" "Red"
+            Write-BoxLine "Minimo requerido:   $reqPct %" "Gray" "Red"
+            Write-BoxLine -BorderColor Red
+            Write-BoxLine "Mejore la iluminacion y acerquese a la camara." "Gray" "Red"
+            Write-BoxLine -BorderColor Red
+            Write-BoxBorder "Red" "="
             Write-Host ""
         }
         "cancelled" {
             Write-ColorMessage "Inicio de sesion cancelado." "warning"
+        }
+        "spoof" {
+            Write-Host ""
+            Write-BoxBorder "Red" "="
+            Write-BoxLine "[!] ACCESO DENEGADO - SUPLANTACION DETECTADA" "Red" "Red" -Center
+            Write-BoxBorder "Red" "-"
+            Write-BoxLine -BorderColor Red
+            Write-BoxLine "Se detecto una FOTO o PANTALLA en lugar de un" "White" "Red"
+            Write-BoxLine "rostro real frente a la camara." "White" "Red"
+            Write-BoxLine -BorderColor Red
+            Write-BoxLine "El inicio de sesion requiere la presencia fisica" "Gray" "Red"
+            Write-BoxLine "del usuario. Este intento fue bloqueado." "Gray" "Red"
+            Write-BoxLine -BorderColor Red
+            Write-BoxBorder "Red" "="
+            Write-Host ""
         }
         default {
             Write-ColorMessage "Error en el reconocimiento: $($result.message)" "error"
@@ -514,14 +653,14 @@ function Invoke-UserManagement {
     while ($continue) {
         Write-ColorMessage "GESTION DE USUARIOS" "header"
 
-        Write-Host "  +--------------------------------------------------+" -ForegroundColor Cyan
-        Write-Host "  |                                                    |" -ForegroundColor Cyan
-        Write-Host "  |   [1]  Listar usuarios registrados                |" -ForegroundColor White
-        Write-Host "  |   [2]  Ver detalles de un usuario                 |" -ForegroundColor White
-        Write-Host "  |   [3]  Eliminar un usuario                        |" -ForegroundColor White
-        Write-Host "  |   [4]  Volver al menu principal                   |" -ForegroundColor White
-        Write-Host "  |                                                    |" -ForegroundColor Cyan
-        Write-Host "  +--------------------------------------------------+" -ForegroundColor Cyan
+        Write-BoxBorder "Cyan" "-"
+        Write-BoxLine
+        Write-BoxLine " [1]  Listar usuarios registrados" "White"
+        Write-BoxLine " [2]  Ver detalles de un usuario" "White"
+        Write-BoxLine " [3]  Eliminar un usuario" "White"
+        Write-BoxLine " [4]  Volver al menu principal" "White"
+        Write-BoxLine
+        Write-BoxBorder "Cyan" "-"
 
         Write-ColorMessage "Seleccione una opcion: " "prompt"
         $option = Read-Host
@@ -637,20 +776,21 @@ function Show-UserDetail {
         else { "N/A" }
 
         Write-Host ""
-        Write-Host "  +--------------------------------------------------+" -ForegroundColor Cyan
-        Write-Host "  |  DETALLES DEL USUARIO                             |" -ForegroundColor Cyan
-        Write-Host "  +--------------------------------------------------+" -ForegroundColor Cyan
-        Write-Host "  |  ID:              $($user.id.Substring(0,8).PadRight(30))|" -ForegroundColor Gray
-        Write-Host "  |  Usuario:         $($user.username.PadRight(30))|" -ForegroundColor White
-        Write-Host "  |  Nombre:          $($user.full_name.PadRight(30))|" -ForegroundColor White
-        Write-Host "  |  Registrado:      $($regDate.PadRight(30))|" -ForegroundColor Gray
-        Write-Host "  |  Consentimiento:  $($consentDate.PadRight(30))|" -ForegroundColor Gray
-        Write-Host "  |  Dimensiones:     $("$($user.encoding_dimensions)D".PadRight(30))|" -ForegroundColor Gray
+        Write-BoxBorder "Cyan" "-"
+        Write-BoxLine "DETALLES DEL USUARIO" "Cyan"
+        Write-BoxBorder "Cyan" "-"
+        Write-BoxPair "ID:              " $user.id.Substring(0, 8) "Gray" "Gray"
+        Write-BoxPair "Usuario:         " $user.username "White" "White"
+        Write-BoxPair "Nombre:          " $user.full_name "White" "White"
+        Write-BoxPair "Registrado:      " $regDate "Gray" "Gray"
+        Write-BoxPair "Consentimiento:  " $consentDate "Gray" "Gray"
+        Write-BoxPair "Dimensiones:     " "$($user.encoding_dimensions)D" "Gray" "Gray"
 
         $consentText = if ($user.consent_given) { "Si [OK]" } else { "No [X]" }
-        Write-Host "  |  Acepto terminos: $($consentText.PadRight(30))|" -ForegroundColor $(if ($user.consent_given) { "Green" } else { "Red" })
-        Write-Host "  |                                                    |" -ForegroundColor Cyan
-        Write-Host "  +--------------------------------------------------+" -ForegroundColor Cyan
+        $consentColor = if ($user.consent_given) { "Green" } else { "Red" }
+        Write-BoxPair "Acepto terminos: " $consentText $consentColor $consentColor
+        Write-BoxLine
+        Write-BoxBorder "Cyan" "-"
         Write-Host ""
     }
     else {
@@ -757,19 +897,19 @@ function Show-MainMenu {
         }
 
         # Menu
-        Write-Host "  +--------------------------------------------------+" -ForegroundColor Cyan
-        Write-Host "  |                  MENU PRINCIPAL                    |" -ForegroundColor Cyan
-        Write-Host "  +--------------------------------------------------+" -ForegroundColor Cyan
-        Write-Host "  |                                                    |" -ForegroundColor Cyan
-        Write-Host "  |   [1]  Registrar nuevo usuario                    |" -ForegroundColor White
-        Write-Host "  |                                                    |" -ForegroundColor Cyan
-        Write-Host "  |   [2]  Iniciar sesion (reconocimiento facial)     |" -ForegroundColor White
-        Write-Host "  |                                                    |" -ForegroundColor Cyan
-        Write-Host "  |   [3]  Gestionar usuarios                         |" -ForegroundColor White
-        Write-Host "  |                                                    |" -ForegroundColor Cyan
-        Write-Host "  |   [4]  Salir                                      |" -ForegroundColor White
-        Write-Host "  |                                                    |" -ForegroundColor Cyan
-        Write-Host "  +--------------------------------------------------+" -ForegroundColor Cyan
+        Write-BoxBorder "Cyan" "-"
+        Write-BoxLine "MENU PRINCIPAL" "Cyan" -Center
+        Write-BoxBorder "Cyan" "-"
+        Write-BoxLine
+        Write-BoxLine " [1]  Registrar nuevo usuario" "White"
+        Write-BoxLine
+        Write-BoxLine " [2]  Iniciar sesion (reconocimiento facial)" "White"
+        Write-BoxLine
+        Write-BoxLine " [3]  Gestionar usuarios" "White"
+        Write-BoxLine
+        Write-BoxLine " [4]  Salir" "White"
+        Write-BoxLine
+        Write-BoxBorder "Cyan" "-"
 
         Write-ColorMessage "Seleccione una opcion: " "prompt"
         $option = Read-Host

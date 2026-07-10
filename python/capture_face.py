@@ -9,6 +9,10 @@ import cv2
 import sys
 import os
 import numpy as np
+from collections import deque
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import anti_spoof
 
 
 # Ruta al modelo de deteccion facial
@@ -48,8 +52,14 @@ def detect_faces_in_frame(detector, frame):
     return faces if faces is not None else np.array([])
 
 
-def draw_face_overlay(frame, faces, status_text="Buscando rostro..."):
-    """Dibuja rectangulos y overlay sobre los rostros detectados."""
+def draw_face_overlay(frame, faces, status_text="Buscando rostro...", liveness=None):
+    """
+    Dibuja rectangulos y overlay sobre los rostros detectados.
+
+    Args:
+        liveness: tuple (is_real, score) del chequeo anti-spoofing,
+                  o None si no hay resultado disponible.
+    """
     display = frame.copy()
     h, w = display.shape[:2]
 
@@ -59,14 +69,18 @@ def draw_face_overlay(frame, faces, status_text="Buscando rostro..."):
     cv2.addWeighted(overlay, 0.7, display, 0.3, 0, display)
 
     has_face = len(faces) > 0
+    is_spoof = liveness is not None and liveness[0] is False
 
     if has_face:
         for face in faces:
             x, y, fw, fh = int(face[0]), int(face[1]), int(face[2]), int(face[3])
             score = face[14]
 
-            # Color basado en la confianza
-            color = (0, 220, 100) if score > 0.8 else (0, 180, 255)
+            # Color basado en la confianza (rojo si se detecta foto/pantalla)
+            if is_spoof:
+                color = (0, 0, 230)
+            else:
+                color = (0, 220, 100) if score > 0.8 else (0, 180, 255)
             thickness = 2
             corner_len = 20
 
@@ -94,8 +108,18 @@ def draw_face_overlay(frame, faces, status_text="Buscando rostro..."):
             cv2.putText(display, conf_text, (x, y - 5),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
 
-        status_text = "Rostro detectado - Presiona ESPACIO para capturar"
-        status_color = (0, 220, 100)
+        if is_spoof:
+            status_text = f"FOTO/PANTALLA DETECTADA ({liveness[1]:.0%} real) - Captura bloqueada"
+            status_color = (0, 0, 230)
+        elif liveness is not None and liveness[0] is None:
+            status_text = "Verificando autenticidad del rostro..."
+            status_color = (0, 180, 255)
+        elif liveness is not None and liveness[0]:
+            status_text = f"Rostro real ({liveness[1]:.0%}) - Presiona ESPACIO para capturar"
+            status_color = (0, 220, 100)
+        else:
+            status_text = "Rostro detectado - Presiona ESPACIO para capturar"
+            status_color = (0, 220, 100)
     else:
         status_color = (0, 150, 255)
 
@@ -172,10 +196,15 @@ def open_camera(camera_index=0):
 def capture_face_from_webcam(window_title="Captura Facial", camera_index=0):
     """
     Abre la webcam, muestra vista previa con deteccion facial en vivo,
-    y captura el frame cuando el usuario presiona ESPACIO.
+    y captura el frame cuando el usuario presiona ESPACIO. La captura
+    solo se permite si el promedio movil del chequeo de vida supera
+    el umbral anti-spoofing.
 
     Returns:
-        tuple: (success: bool, frame: np.ndarray or None, faces: np.ndarray or None)
+        tuple: (success: bool, frame: np.ndarray or None,
+                faces: np.ndarray or None, live_score: float or None)
+                live_score es el promedio de vida al momento de la captura
+                (None si el modelo anti-spoofing no esta disponible).
     """
     cap = open_camera(camera_index)
 
@@ -201,6 +230,20 @@ def capture_face_from_webcam(window_title="Captura Facial", camera_index=0):
     captured_frame = None
     captured_faces = None
 
+    if not anti_spoof.is_available():
+        print("ADVERTENCIA: Modelo anti-spoofing no encontrado. "
+              "Ejecuta setup.ps1 para descargarlo. Se capturara sin verificar vida.",
+              file=sys.stderr)
+
+    # El score por frame es muy ruidoso: se promedia una ventana movil
+    # de resultados recientes y se decide con el promedio, no con un frame.
+    liveness = None
+    live_scores = deque(maxlen=12)   # ~1 segundo de historial
+    MIN_SAMPLES = 6                  # muestras minimas antes de decidir
+    frame_count = 0
+    LIVENESS_INTERVAL = 2            # evaluar cada N frames
+    captured_score = None
+
     while True:
         ret, frame = cap.read()
         if not ret:
@@ -213,8 +256,25 @@ def capture_face_from_webcam(window_title="Captura Facial", camera_index=0):
         faces = detect_faces_in_frame(detector, frame)
         has_face = len(faces) > 0
 
+        # Verificacion de vida con promedio movil (indicador en pantalla)
+        frame_count += 1
+        if has_face and anti_spoof.is_available():
+            if not live_scores or frame_count % LIVENESS_INTERVAL == 0:
+                score = anti_spoof.liveness_score(frame, faces[0])
+                if score is not None:
+                    live_scores.append(score)
+            if live_scores:
+                avg = sum(live_scores) / len(live_scores)
+                if len(live_scores) < MIN_SAMPLES:
+                    liveness = (None, avg)  # aun verificando
+                else:
+                    liveness = (avg >= anti_spoof.LIVENESS_THRESHOLD, avg)
+        elif not has_face:
+            live_scores.clear()
+            liveness = None
+
         # Dibujar overlay
-        display = draw_face_overlay(frame, faces)
+        display = draw_face_overlay(frame, faces, liveness=liveness)
         cv2.imshow(window_title, display)
 
         key = cv2.waitKey(1) & 0xFF
@@ -225,6 +285,15 @@ def capture_face_from_webcam(window_title="Captura Facial", camera_index=0):
 
         # ESPACIO para capturar (solo si hay rostro detectado)
         if key == 32 and has_face:
+            if anti_spoof.is_available():
+                # Decidir con el promedio de la ventana, no con un solo frame
+                if len(live_scores) < MIN_SAMPLES:
+                    continue  # aun no hay muestras suficientes
+                avg = sum(live_scores) / len(live_scores)
+                if avg < anti_spoof.LIVENESS_THRESHOLD:
+                    continue  # foto o pantalla detectada: bloquear captura
+                captured_score = avg
+
             captured_frame = frame.copy()
             captured_faces = faces.copy()
 
@@ -242,14 +311,15 @@ def capture_face_from_webcam(window_title="Captura Facial", camera_index=0):
         cv2.waitKey(1)
 
     if captured_frame is not None:
-        return True, captured_frame, captured_faces
-    return False, None, None
+        return True, captured_frame, captured_faces, captured_score
+    return False, None, None, None
 
 
 if __name__ == "__main__":
-    success, frame, faces = capture_face_from_webcam("Test - Captura Facial")
+    success, frame, faces, live_score = capture_face_from_webcam("Test - Captura Facial")
     if success:
         cv2.imwrite("test_capture.jpg", frame)
-        print(f"Captura guardada. Rostros detectados: {len(faces)}")
+        score_txt = f"{live_score:.0%}" if live_score is not None else "N/A"
+        print(f"Captura guardada. Rostros detectados: {len(faces)}. Vida: {score_txt}")
     else:
         print("Captura cancelada.")

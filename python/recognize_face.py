@@ -10,8 +10,10 @@ Uso:
 Salida (JSON a stdout):
     {"status": "match", "username": "...", "full_name": "...", "confidence": 0.85}
     {"status": "no_match", "message": "..."}
+    {"status": "low_confidence", "confidence": 0.12, "required": 0.3}
     {"status": "error", "message": "..."}
     {"status": "cancelled", "message": "..."}
+    {"status": "spoof", "message": "..."}  (foto o pantalla detectada)
 """
 
 import argparse
@@ -25,6 +27,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from capture_face import capture_face_from_webcam
+import anti_spoof
 
 # Rutas a modelos
 MODELS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models")
@@ -93,7 +96,7 @@ def find_matching_user(embedding, db, threshold=0.363):
     return False, None, 0.0
 
 
-def recognize_user(db_path, threshold=0.363):
+def recognize_user(db_path, threshold=0.363, min_confidence=0.30):
     """
     Flujo completo de reconocimiento facial.
 
@@ -112,7 +115,7 @@ def recognize_user(db_path, threshold=0.363):
     user_count = len(db["users"])
 
     # Capturar rostro
-    success, frame, faces = capture_face_from_webcam(
+    success, frame, faces, live_score = capture_face_from_webcam(
         window_title="Inicio de Sesion - Reconocimiento Facial"
     )
 
@@ -129,6 +132,16 @@ def recognize_user(db_path, threshold=0.363):
         result["message"] = (
             "Se detectaron multiples rostros. "
             "Solo debe haber una persona frente a la camara."
+        )
+        return result
+
+    # Verificacion de vida (anti-spoofing): rechazar fotos y pantallas
+    # live_score ya es el promedio movil calculado durante la captura
+    if live_score is not None and live_score < anti_spoof.LIVENESS_THRESHOLD:
+        result["status"] = "spoof"
+        result["message"] = (
+            "Se detecto una foto o pantalla en lugar de un rostro real "
+            f"(confianza de vida: {live_score:.0%}). Inicio de sesion bloqueado."
         )
         return result
 
@@ -150,7 +163,18 @@ def recognize_user(db_path, threshold=0.363):
         current_embedding, db, threshold
     )
 
-    if matched and user:
+    if matched and user and confidence < min_confidence:
+        # Supero el umbral de similitud pero con una confianza demasiado
+        # baja para conceder acceso: se rechaza por seguridad.
+        result["status"] = "low_confidence"
+        result["confidence"] = confidence
+        result["required"] = min_confidence
+        result["users_compared"] = user_count
+        result["message"] = (
+            f"Coincidencia con confianza insuficiente ({confidence:.0%} < "
+            f"{min_confidence:.0%}). Acceso denegado por seguridad."
+        )
+    elif matched and user:
         result["status"] = "match"
         result["username"] = user["username"]
         result["full_name"] = user["full_name"]
@@ -176,11 +200,21 @@ def main():
         default=0.363,
         help="Umbral de cosine similarity (0.0-1.0, default: 0.363)",
     )
+    parser.add_argument(
+        "--min-confidence",
+        type=float,
+        default=0.30,
+        help="Confianza minima normalizada para conceder acceso (default: 0.30)",
+    )
 
     args = parser.parse_args()
 
     try:
-        result = recognize_user(db_path=args.db, threshold=args.tolerance)
+        result = recognize_user(
+            db_path=args.db,
+            threshold=args.tolerance,
+            min_confidence=args.min_confidence,
+        )
     except Exception as e:
         result = {
             "status": "error",

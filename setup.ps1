@@ -189,6 +189,16 @@ $models = @(
         Name = "face_recognition_sface_2021dec.onnx"
         Desc = "Reconocimiento facial (SFace)"
         Url  = "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
+    },
+    @{
+        Name = "AntiSpoofing_bin_1.5_128.onnx"
+        Desc = "Deteccion de vida / anti-spoofing (MiniFASNet)"
+        Url  = "https://raw.githubusercontent.com/hairymax/Face-AntiSpoofing/main/saved_models/AntiSpoofing_bin_1.5_128.onnx"
+    },
+    @{
+        Name = "AntiSpoofing_print-replay_1.5_128.onnx"
+        Desc = "Anti-spoofing de fotos impresas y pantallas"
+        Url  = "https://raw.githubusercontent.com/hairymax/Face-AntiSpoofing/main/saved_models/AntiSpoofing_print-replay_1.5_128.onnx"
     }
 )
 
