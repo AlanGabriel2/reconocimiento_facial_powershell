@@ -21,13 +21,13 @@ El menú también permite registrar usuarios, consultar sus datos y eliminarlos.
 
 ```mermaid
 flowchart TD
-    Camara["Cámara"] --> YuNet["YuNet<br/>detecta el rostro"]
-    YuNet --> Vida{"¿Es una persona<br/>real?"}
-    Vida -->|No| Espera["No permite<br/>capturar"]
+    Camara["Cámara"] --> YuNet["YuNet detecta<br/>el rostro"]
+    YuNet --> Vida{"¿Es una<br/>persona real?"}
     Vida -->|Sí| SFace["SFace genera<br/>128 números"]
+    Vida -->|No| Espera["No permite<br/>capturar"]
     SFace --> Compara{"¿Se parece<br/>lo suficiente?"}
-    Compara -->|No| Denegado["Acceso denegado"]
-    Compara -->|Sí| Concedido["Acceso concedido"]
+    Compara --->|Sí| Concedido["Acceso<br/>concedido"]
+    Compara -->|No| Denegado["Acceso<br/>denegado"]
 ```
 
 | Decisión | Qué resuelve |
