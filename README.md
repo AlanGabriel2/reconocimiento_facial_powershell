@@ -85,4 +85,4 @@ Antes de registrar a alguien, el programa explica qué guarda y pide escribir `A
 
 YuNet y SFace provienen de [OpenCV Zoo](https://github.com/opencv/opencv_zoo). Los modelos de prueba de vida son de [Face-AntiSpoofing](https://github.com/hairymax/Face-AntiSpoofing). Cada uno conserva su propia licencia.
 
-El código de este proyecto se publica con licencia MIT.
+El código de este proyecto se publica con la [licencia MIT](LICENSE).
